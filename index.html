@@ -719,7 +719,7 @@ const defaults = () => ({
 });
 function rollOf(st, i) { const n = parseInt(st.roll, 10); return n > 0 ? n : i + 1; }
 function load() {
-  try { const s = localStorage.getItem(KEY); if (s) { const o = JSON.parse(s); if (!o._ts) o._ts = Date.now(); const d = defaults(); return Object.assign(d, o, { settings: Object.assign(d.settings, o.settings || {}) }); } } catch (e) {}
+  try { const s = localStorage.getItem(KEY); if (s) { const o = JSON.parse(s); if (o._ts === undefined) o._ts = Date.now(); const d = defaults(); return Object.assign(d, o, { settings: Object.assign(d.settings, o.settings || {}) }); } } catch (e) {}
   return defaults();
 }
 let D = load();
@@ -909,6 +909,65 @@ const CLOUD = { state: 'off', last: '', err: '', busy: false, again: false, time
 function fbCfg() { let o = {}; try { o = JSON.parse(localStorage.getItem(FB_KEY) || '{}') || {}; } catch (e) {} return { url: String(o.url || FIREBASE_DB_URL || '').trim().replace(/\/+$/, ''), auth: String(o.auth || '').trim() }; }
 function fbEndpoint() { const c = fbCfg(); return c.url ? c.url + '/' + FB_NODE + '.json' + (c.auth ? '?auth=' + encodeURIComponent(c.auth) : '') : ''; }
 const cloudDirty = () => { try { return localStorage.getItem(DIRTY_KEY) === '1'; } catch (e) { return false; } };
+/* which database this phone has already synced with (cleared when the phone data is deleted) */
+const LINK_KEY = 'rcs.linked';
+const isLinked = () => { try { return localStorage.getItem(LINK_KEY) === fbCfg().url; } catch (e) { return false; } };
+const setLinked = () => { try { localStorage.setItem(LINK_KEY, fbCfg().url); } catch (e) {} };
+function dataCount(o) {
+  const cl = (o && o.classes) || [], db = (o && o.db && o.db.classes) || [];
+  const sum = a => a.reduce((n, c) => n + ((c.students || []).length), 0);
+  return { classes: cl.length, students: sum(cl), dbClasses: db.length, dbStudents: sum(db), any: cl.length + db.length > 0, total: sum(cl) + sum(db) + cl.length + db.length };
+}
+const countText = n => n.classes + ' class(es), ' + n.students + ' student(s); Database tab: ' + n.dbStudents + ' student(s)';
+const parseData = t => { try { return typeof t === 'string' ? JSON.parse(t) : null; } catch (e) { return null; } };
+function applyCloudData(o, ts) {
+  const d = defaults();
+  D = Object.assign(d, o, { settings: Object.assign(d.settings, o.settings || {}), _ts: ts });
+  return persistLocal();
+}
+async function cloudFetch() {
+  if (!fbEndpoint()) throw new Error('Database URL is not set (Settings > Cloud sync)');
+  if (!navigator.onLine) throw new Error('No internet connection');
+  const r = await fetch(fbEndpoint(), { cache: 'no-store' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return await r.json();
+}
+/* bring the data back from the database, whatever the phone's own time stamp says */
+async function cloudRestore(box) {
+  const show = (t, ok) => { box.style.color = ok ? '#00803A' : '#C00000'; box.textContent = t; };
+  if (CLOUD.busy) return show('Sync is running. Wait a few seconds and tap again.');
+  CLOUD.busy = true; clearTimeout(CLOUD.timer); show('Reading the database...', true);
+  try {
+    const remote = await cloudFetch();
+    let o = parseData(remote && remote.data), old = false;
+    if (!dataCount(o).any) { const p = parseData(remote && remote.prev); if (dataCount(p).any) { o = p; old = true; } }
+    const n = dataCount(o);
+    if (!n.any) return show('The database has NO classes or students, so there is nothing to restore. Use a backup file, or sync a phone that still has the data.');
+    if (!confirm('Found in database: ' + countText(n) + (old ? ' (older safety copy)' : '') + '.\n\nReplace the data on this phone with it?')) return show('Restore cancelled.');
+    if (!applyCloudData(o, old ? Date.now() : Number(remote.ts) || Date.now())) return show('Could not save on this phone: storage is full or blocked.');
+    if (remote.license) applyLicense(remote.license);
+    setLinked();
+    try { old ? localStorage.setItem(DIRTY_KEY, '1') : localStorage.removeItem(DIRTY_KEY); } catch (e) {}
+    if (old) CLOUD.again = true;
+    const saved = dataCount(parseData(localStorage.getItem(KEY)));
+    if (saved.total !== n.total) return show('Check failed: the phone does not hold the same data as the database.');
+    show('Data is back and verified on this phone: ' + countText(saved) + '.', true);
+  } catch (e) { show('Restore failed: ' + ((e && e.message) || e)); }
+  finally { CLOUD.busy = false; if (CLOUD.again) { CLOUD.again = false; cloudSync(); } }
+}
+async function cloudCheck(box) {
+  box.style.color = ''; box.textContent = 'Reading the database...';
+  try {
+    const remote = await cloudFetch(), n = dataCount(parseData(remote && remote.data)), p = dataCount(parseData(remote && remote.prev));
+    box.textContent = 'In database: ' + countText(n) + '. On this phone: ' + countText(dataCount(D)) + '.' + (!n.any && p.any ? ' An older safety copy exists: ' + countText(p) + '.' : '');
+  } catch (e) { box.style.color = '#C00000'; box.textContent = 'Check failed: ' + ((e && e.message) || e); }
+}
+const cloudTools = () => `<button class="btn" id="crs">Restore data from cloud</button><button class="btn alt" id="cck">Check cloud data</button><div class="muted" id="cres"></div>`;
+function bindCloudTools() {
+  if (!$('#crs')) return;
+  $('#crs').onclick = () => cloudRestore($('#cres'));
+  $('#cck').onclick = () => cloudCheck($('#cres'));
+}
 function syncText() {
   switch (CLOUD.state) {
     case 'ok': return 'Online - synced' + (CLOUD.last ? ' at ' + CLOUD.last : '');
@@ -936,23 +995,28 @@ async function cloudSync(force) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const remote = await r.json();
     const rts = (remote && Number(remote.ts)) || 0, lts = Number(D._ts) || 0;
-    if (remote && typeof remote.data === 'string' && rts > lts) {
-      const o = JSON.parse(remote.data); const d = defaults();
-      D = Object.assign(d, o, { settings: Object.assign(d.settings, o.settings || {}), _ts: rts });
-      persistLocal();
+    const ro = parseData(remote && remote.data), rn = dataCount(ro), ln = dataCount(D);
+    /* an empty phone that was wiped or newly linked always takes the cloud data; an empty cloud never wipes a phone */
+    const takeCloud = ro && ((rn.any && !ln.any && !isLinked()) || (rts > lts && (rn.any || !ln.any)));
+    if (takeCloud) {
+      applyCloudData(ro, rts);
       if (remote.license) applyLicense(remote.license);
       try { localStorage.removeItem(DIRTY_KEY); } catch (e) {}
       if (ROLE && ui.cur && ui.cur.name === 'home') go('home', {}, true);
       else if (ROLE) toast('Data updated from cloud');
-    } else if (force || cloudDirty() || !remote || lts > rts) {
+    } else if (force || cloudDirty() || !remote || lts > rts || (ln.any && !rn.any)) {
+      if (ln.any && !rn.any && rts >= (Number(D._ts) || 0)) D._ts = rts + 1;
       const sent = D._ts || (D._ts = Date.now());
       const body = { ts: sent, data: JSON.stringify(D) };
       if (isAdmin() || !remote || !remote.license) { const L = getLicense(); if (L) body.license = L; }
+      /* keep a safety copy in the database before an upload that removes classes or students */
+      if (dataCount(D).total < rn.total) body.prev = remote.data;
       const w = await fetch(u, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!w.ok) throw new Error('HTTP ' + w.status);
       if (D._ts === sent) { try { localStorage.removeItem(DIRTY_KEY); } catch (e) {} }
       else CLOUD.again = true;
     }
+    setLinked();
     const n = new Date(); CLOUD.last = pad2(n.getHours()) + ':' + pad2(n.getMinutes());
     setSync('ok');
   } catch (e) { CLOUD.err = String((e && e.message) || e).slice(0, 60); setSync(navigator.onLine ? 'error' : 'offline'); }
@@ -1209,7 +1273,7 @@ ${isAdmin() ? `
     <div class="card-box"><h3>Cloud sync (Firebase database)</h3><div class="muted" id="cstat"></div>
       <label>Firebase Realtime Database URL</label><input id="fburl" placeholder="https://your-project-default-rtdb.firebaseio.com" value="${esc(fbCfg().url)}">
       <label>Database secret / auth token (optional)</label><input id="fbauth" value="${esc(fbCfg().auth)}">
-      <button class="btn" id="fbsave">Save &amp; sync now</button>
+      <button class="btn" id="fbsave">Save &amp; sync now</button>${cloudTools()}
       <div class="muted">No database is built in. Create your own free Firebase Realtime Database, paste its URL above and tap Save. The app always works offline; changes are saved on the phone and uploaded to your database whenever the phone is online.</div></div>` : ''}
     <button class="btn" id="saveS" style="width:100%">Save settings</button>`;
     if (isAdmin()) {
@@ -1222,6 +1286,7 @@ ${isAdmin() ? `
       if (a.length < 4) return toast('Password must be at least 4 characters'); if (a !== b) return toast('The two passwords do not match');
       D.auth = D.auth || {}; D.auth[u] = sha256('RCS|' + u + '|' + a); save(); $('#pw1').value = ''; $('#pw2').value = ''; toast('Password changed for ' + u); };
     $('#cstat').textContent = syncText();
+    bindCloudTools();
     $('#fbsave').onclick = () => { try { localStorage.setItem(FB_KEY, JSON.stringify({ url: $('#fburl').value.trim(), auth: $('#fbauth').value.trim() })); } catch (e) {} CLOUD.again = false; cloudSync(true).then(() => { const c = $('#cstat'); if (c) c.textContent = syncText(); }); };
     }
     $('#fl').onchange = e => { if (e.target.files[0]) readLogo(e.target.files[0], d => { D.settings.leftLogo = d; save(); $('#pl').src = d; $('#pl').style.display = 'block'; toast('Left logo saved'); }); };
@@ -2804,7 +2869,8 @@ SCREENS.share = {
       ${classSelect('mc', ui.cls)}<div id="msub"></div><button class="btn" id="smk">Share marks file</button><button class="btn alt" id="dmk">Save file</button></div>
     <div class="card-box"><h3>3. Receive a file (class setup, marks or backup)</h3><input type="file" id="imp" accept=".json,application/json,text/plain"><label style="font-weight:normal;display:flex;gap:8px;align-items:center"><input type="checkbox" id="wset" style="width:auto" checked> also take school settings from a class setup file</label><div id="impres" class="muted" style="margin-top:8px"></div></div>
     ${adm ? `<div class="card-box"><h3>4. Backup</h3><button class="btn" id="bk">Save full backup</button><div class="muted">Keep a backup file safe. Restore it from "Receive a file".</div>
-      <button class="btn red small" id="rst" style="margin-top:12px">Delete all data on this phone</button></div>` : ''}`;
+      <button class="btn red small" id="rst" style="margin-top:12px">Delete all data on this phone</button></div>
+    <div class="card-box"><h3>5. Get data back from cloud</h3>${cloudTools()}</div>` : ''}`;
     const drawSubs = () => { const c = clsById(ui.cls); if (!c) return; $('#msub').innerHTML = c.subjects.filter(s => s.name).map(s => `<label style="font-weight:normal;display:flex;gap:8px;align-items:center"><input type="checkbox" style="width:auto" class="ms" value="${s.id}" checked> ${esc(s.name)} ${s.teacher ? '- ' + esc(s.teacher) : ''}</label>`).join(''); };
     drawSubs();
     if ($('#mc')) $('#mc').onchange = e => { ui.cls = e.target.value; drawSubs(); };
@@ -2827,7 +2893,16 @@ SCREENS.share = {
       $('#impres').textContent = msg; toast('Done'); e.target.value = ''; }; r.readAsText(f); };
     if (adm) {
     $('#bk').onclick = () => { const d = new Date().toISOString().slice(0, 10); shareFile('result-backup-' + d + '.json', JSON.stringify({ type: 'backup', v: 1, data: D, photos: PH.m })); };
-    $('#rst').onclick = () => { if (confirm('Delete ALL classes, students and marks on this phone?') && confirm('Really delete everything?')) { D = defaults(); Object.keys(PH.m).forEach(k => PH.del(k)); save(); go('home', {}, true); toast('All data deleted'); } };
+    bindCloudTools();
+    $('#rst').onclick = async () => {
+      if (!confirm('Delete ALL classes, students and marks on this phone?' + (fbEndpoint() ? '\nThe cloud database is NOT deleted; its data returns at the next sync.' : '') + '\nStudent photos are NOT in the cloud and will be lost (save a full backup first).') || !confirm('Really delete everything?')) return;
+      if (fbEndpoint() && cloudDirty()) { await cloudSync(); if (cloudDirty() && !confirm('Your latest changes are NOT uploaded to the cloud yet and will be lost. Delete anyway?')) return; }
+      if (CLOUD.busy) return toast('Sync is running. Try again in a few seconds.');
+      clearTimeout(CLOUD.timer);
+      D = defaults(); D._ts = 0; Object.keys(PH.m).forEach(k => PH.del(k)); persistLocal();
+      try { localStorage.removeItem(DIRTY_KEY); localStorage.removeItem(LINK_KEY); } catch (e) {}
+      go('home', {}, true); toast('All data deleted from this phone');
+    };
     }
   }
 };

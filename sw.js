@@ -1,4 +1,4 @@
-const CACHE = 'result-cards-v22';
+const CACHE = 'result-cards-v23';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './exceljs.min.js', './html2canvas.min.js', './jspdf.umd.min.js', './pdf.min.js', './pdf.worker.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
