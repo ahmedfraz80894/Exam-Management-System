@@ -951,7 +951,9 @@ async function cloudRestore(box) {
     if (old) CLOUD.again = true;
     const saved = dataCount(parseData(localStorage.getItem(KEY)));
     if (saved.total !== n.total) return show('Check failed: the phone does not hold the same data as the database.');
-    show('Data is back and verified on this phone: ' + countText(saved) + '.', true);
+    show('Data is back: ' + countText(saved) + '. Getting photos...', true);
+    const ph = await photoSync();
+    show('Data is back and verified on this phone: ' + countText(saved) + '. ' + photoText(ph), !ph.err && !ph.missing);
   } catch (e) { show('Restore failed: ' + ((e && e.message) || e)); }
   finally { CLOUD.busy = false; if (CLOUD.again) { CLOUD.again = false; cloudSync(); } }
 }
@@ -960,8 +962,55 @@ async function cloudCheck(box) {
   try {
     const remote = await cloudFetch(), n = dataCount(parseData(remote && remote.data)), p = dataCount(parseData(remote && remote.prev));
     box.textContent = 'In database: ' + countText(n) + '. On this phone: ' + countText(dataCount(D)) + '.' + (!n.any && p.any ? ' An older safety copy exists: ' + countText(p) + '.' : '');
+    box.textContent += ' ' + photoText(await photoSync());
   } catch (e) { box.style.color = '#C00000'; box.textContent = 'Check failed: ' + ((e && e.message) || e); }
 }
+/* ---- student photos: stored apart from the main data, so each photo travels only once ---- */
+const PHV_KEY = 'rcs.phv'; /* which version of each photo this phone holds */
+const phv = () => { try { return JSON.parse(localStorage.getItem(PHV_KEY) || '{}') || {}; } catch (e) { return {}; } };
+const setPhv = (id, v) => { const m = phv(); if (v === undefined) delete m[id]; else m[id] = v; try { localStorage.setItem(PHV_KEY, JSON.stringify(m)); } catch (e) {} };
+const fbNode = path => { const c = fbCfg(); return c.url + '/' + path + '.json' + (c.auth ? '?auth=' + encodeURIComponent(c.auth) : ''); };
+async function fbCall(path, value) {
+  const r = await fetch(fbNode(path), value === undefined ? { cache: 'no-store' } : { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return await r.json();
+}
+function allStudents() {
+  const m = new Map();
+  D.classes.concat((D.db && D.db.classes) || []).forEach(c => (c.students || []).forEach(s => m.set(s.id, Math.max(Number(s.ph) || 1, m.get(s.id) || 0))));
+  return m;
+}
+let photoJob = null;
+function photoSync() {
+  if (!photoJob) photoJob = runPhotoSync().finally(() => { photoJob = null; });
+  return photoJob;
+}
+async function runPhotoSync() {
+  const res = { here: 0, cloud: 0, pending: 0, missing: 0, err: '' };
+  if (!fbEndpoint() || !navigator.onLine) { res.err = 'offline or database not set'; return res; }
+  try {
+    await PH.ready;
+    const idx = (await fbCall('resultPhotoIdx')) || {};
+    for (const [id, stamp] of allStudents()) {
+      const key = encodeURIComponent(id), have = phv()[id];
+      if (stamp === 1 && have > 1) { PH.del(id); continue; } /* photo was removed on another phone */
+      try {
+        if (idx[id] === stamp && (!PH.m[id] || have !== stamp)) {
+          const d = await fbCall('resultPhotos/' + key);
+          if (d) { PH.put(id, d); setPhv(id, stamp); }
+        } else if (PH.m[id] && (have === undefined || have === stamp) && !(idx[id] >= stamp)) {
+          const d = PH.m[id];
+          await fbCall('resultPhotos/' + key, d); await fbCall('resultPhotoIdx/' + key, stamp);
+          idx[id] = stamp; setPhv(id, stamp);
+        }
+      } catch (e) { res.err = String((e && e.message) || e); }
+      if (PH.m[id]) { res.here++; if (idx[id] !== stamp) res.pending++; } else if (idx[id] === stamp) res.missing++;
+      if (idx[id] === stamp) res.cloud++;
+    }
+  } catch (e) { res.err = String((e && e.message) || e); }
+  return res;
+}
+const photoText = p => 'Photos: ' + p.here + ' on this phone, ' + p.cloud + ' in cloud' + (p.pending ? ', ' + p.pending + ' NOT uploaded yet' : '') + (p.missing ? ', ' + p.missing + ' NOT downloaded yet' : '') + (p.err ? ' (photo sync problem: ' + p.err + ')' : '') + '.';
 const cloudTools = () => `<button class="btn" id="crs">Restore data from cloud</button><button class="btn alt" id="cck">Check cloud data</button><div class="muted" id="cres"></div>`;
 function bindCloudTools() {
   if (!$('#crs')) return;
@@ -1019,6 +1068,7 @@ async function cloudSync(force) {
     setLinked();
     const n = new Date(); CLOUD.last = pad2(n.getHours()) + ':' + pad2(n.getMinutes());
     setSync('ok');
+    photoSync();
   } catch (e) { CLOUD.err = String((e && e.message) || e).slice(0, 60); setSync(navigator.onLine ? 'error' : 'offline'); }
   CLOUD.busy = false;
   if (CLOUD.again) { CLOUD.again = false; setTimeout(() => cloudSync(), 500); }
@@ -2895,8 +2945,9 @@ SCREENS.share = {
     $('#bk').onclick = () => { const d = new Date().toISOString().slice(0, 10); shareFile('result-backup-' + d + '.json', JSON.stringify({ type: 'backup', v: 1, data: D, photos: PH.m })); };
     bindCloudTools();
     $('#rst').onclick = async () => {
-      if (!confirm('Delete ALL classes, students and marks on this phone?' + (fbEndpoint() ? '\nThe cloud database is NOT deleted; its data returns at the next sync.' : '') + '\nStudent photos are NOT in the cloud and will be lost (save a full backup first).') || !confirm('Really delete everything?')) return;
+      if (!confirm('Delete ALL classes, students and marks on this phone?' + (fbEndpoint() ? '\nThe cloud database is NOT deleted; its data returns at the next sync.' : '') + '' + (fbEndpoint() ? '' : '\nNo cloud is set up: data and photos will be lost.') + '') || !confirm('Really delete everything?')) return;
       if (fbEndpoint() && cloudDirty()) { await cloudSync(); if (cloudDirty() && !confirm('Your latest changes are NOT uploaded to the cloud yet and will be lost. Delete anyway?')) return; }
+      if (fbEndpoint()) { toast('Checking photos...'); const ph = await photoSync(); if ((ph.pending || ph.err) && !confirm(photoText(ph) + ' Photos that are not uploaded will be lost. Delete anyway?')) return; }
       if (CLOUD.busy) return toast('Sync is running. Try again in a few seconds.');
       clearTimeout(CLOUD.timer);
       D = defaults(); D._ts = 0; Object.keys(PH.m).forEach(k => PH.del(k)); persistLocal();
@@ -2930,10 +2981,10 @@ const PH = {
       q.onsuccess = () => { PH.db = q.result; const c = PH.db.transaction('p').objectStore('p').openCursor();
         c.onsuccess = () => { const k = c.result; if (k) { PH.m[k.key] = k.value; k.continue(); } else res(); }; c.onerror = () => res(); };
       q.onerror = q.onblocked = () => res(); } catch (e) { res(); } }); },
-  put(id, d) { PH.m[id] = d; let ok = false;
+  put(id, d) { PH.m[id] = d; setPhv(id); let ok = false;
     if (PH.db) { try { PH.db.transaction('p', 'readwrite').objectStore('p').put(d, id); ok = true; } catch (e) {} }
     if (!ok) { try { localStorage.setItem('rcs.ph.' + id, d); } catch (e) { toast('Photo could not be stored on this device'); } } },
-  del(id) { delete PH.m[id]; if (PH.db) { try { PH.db.transaction('p', 'readwrite').objectStore('p').delete(id); } catch (e) {} } try { localStorage.removeItem('rcs.ph.' + id); } catch (e) {} },
+  del(id) { delete PH.m[id]; setPhv(id); if (PH.db) { try { PH.db.transaction('p', 'readwrite').objectStore('p').delete(id); } catch (e) {} } try { localStorage.removeItem('rcs.ph.' + id); } catch (e) {} },
   count: c => c.students.filter(s => PH.m[s.id]).length,
   BGP: ['#7EC8F2', '#FFFFFF', '#E3E3E3', '#BFE8C6', '#F6D58E', '#F2A7A7'],
   bgPrefs() { const S = D.settings; return { on: !!Number(S.photoBg), col: /^#[0-9a-f]{6}$/i.test(S.photoBgCol || '') ? S.photoBgCol : PH.BGP[0], tol: Math.min(90, Math.max(15, Number(S.photoBgTol) || 45)) }; },
@@ -3303,7 +3354,7 @@ document.getElementById('homeBtn').onclick = () => { ui.stack = []; go('home', {
   setTimeout(() => { if (!standalone()) draw(); }, 1800);
 })();
 if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
-PH.init();
+PH.ready = PH.init();
 initLogin();
 showLogin();
 showRegister(false);
