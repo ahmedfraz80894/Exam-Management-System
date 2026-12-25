@@ -261,6 +261,11 @@ td.l{text-align:left}
 .stm .pb{page-break-before:always;break-before:page}
 .stm .sigs{display:flex;justify-content:space-between;margin-top:14mm;break-inside:avoid;page-break-inside:avoid}.stm .sigs div{width:60mm;border-top:.3mm solid #000;text-align:center;font-weight:bold;padding-top:1mm}
 .stm .fail{color:#C00000;font-weight:bold}
+.stm .pb.t1 th,.stm .pb.t1 td{padding:.35mm 1mm}.stm .pb.t1 .bar{margin:1.2mm 0 .6mm;padding:.7mm 2mm}.stm .pb.t1 .sigs{margin-top:9mm}.stm .pb.t1 h2{margin:.6mm 0}.stm .pb.t1 p.i{margin:.6mm 0 1mm}
+.stm .pb.t2{font-size:7.2pt}.stm .pb.t2 th,.stm .pb.t2 td{padding:.2mm .8mm}.stm .pb.t2 .bar{margin:1mm 0 .4mm;padding:.5mm 2mm}.stm .pb.t2 .sigs{margin-top:7mm}.stm .pb.t2 .grid{gap:2mm;margin-top:1.5mm!important}.stm .pb.t2 h2{margin:.4mm 0}.stm .pb.t2 p.i{margin:.4mm 0 .8mm}
+.stm .pb.t3{font-size:6.5pt}.stm .pb.t3 th,.stm .pb.t3 td{padding:.1mm .7mm}.stm .pb.t3 .bar{margin:.8mm 0 .3mm;padding:.4mm 2mm}.stm .pb.t3 .sigs{margin-top:6mm}.stm .pb.t3 .grid{gap:1.5mm;margin-top:1mm!important}.stm .pb.t3 h1{font-size:13pt}.stm .pb.t3 h2{font-size:9.5pt;margin:.3mm 0}.stm .pb.t3 p.i{margin:.3mm 0 .6mm}
+.stm .pb.t4{font-size:5.8pt}.stm .pb.t4 th,.stm .pb.t4 td{padding:0 .6mm;line-height:1.05}.stm .pb.t4 .bar{margin:.6mm 0 .2mm;padding:.3mm 2mm}.stm .pb.t4 .sigs{margin-top:5mm}.stm .pb.t4 .grid{gap:1mm;margin-top:.6mm!important}.stm .pb.t4 h1{font-size:11.5pt}.stm .pb.t4 h2{font-size:8.5pt;margin:.2mm 0}.stm .pb.t4 p.i{margin:.2mm 0 .4mm}
+.stm .pb.t5{font-size:5.2pt}.stm .pb.t5 th,.stm .pb.t5 td{padding:0 .5mm;line-height:1}.stm .pb.t5 .bar{margin:.4mm 0 .1mm;padding:.2mm 2mm}.stm .pb.t5 .sigs{margin-top:4mm}.stm .pb.t5 .grid{gap:.8mm;margin-top:.4mm!important}.stm .pb.t5 h1{font-size:10pt}.stm .pb.t5 h2{font-size:7.5pt;margin:.1mm 0}.stm .pb.t5 p.i{margin:.1mm 0 .3mm}
 
 /* ---- 5 result statement designs (ss1 = classic, the default look above) ---- */
 .stm.ss2{--sp:#0B6B3A;--sh:#DDF1E5;--sz:#F1FAF4;--sb:#6A9A7E}.stm.ss2 h1{color:var(--sp)}.stm.ss2 h2{color:#333}
@@ -2351,21 +2356,17 @@ function fitSchool(root) {
   });
   fitCards(root); /* after the header is sized, shrink the data if it would run past the signature line */
 }
-function fitLastPage(root, maxMm) { /* the last page of a class result statement (teacher evaluation, statistics, position holders, signatures) must stay on ONE page: if it is too tall, the spacing and then the text size are reduced until the signature line fits */
-  const maxPx = (maxMm || 184) * 96 / 25.4;
+function fitLastPage(root, maxMm) { /* the last page of a class result statement (teacher evaluation, statistics, position holders, signatures) must stay on ONE page: if it is too tall, it is made a little more compact, step by step, until the signature line fits */
+  const maxPx = (maxMm || 180) * 96 / 25.4;
   $$('.stm .pb', root).forEach(pb => {
-    const sg = pb.querySelector('.sigs'); if (!sg) return;
-    pb.style.fontSize = ''; sg.style.marginTop = '';
-    const over = () => pb.getBoundingClientRect().height > maxPx;
-    if (!over()) return;
-    for (let m = 12; m >= 6 && over(); m -= 2) sg.style.marginTop = m + 'mm';
-    let fs = parseFloat(getComputedStyle(pb).fontSize) || 10.67;
-    while (over() && fs > 5) { fs -= 0.2; pb.style.fontSize = fs.toFixed(2) + 'px'; }
+    if (!pb.querySelector('.sigs')) return;
+    pb.classList.remove('t1', 't2', 't3', 't4', 't5');
+    for (let k = 1; k <= 5 && pb.offsetHeight > maxPx; k++) pb.classList.add('t' + k), k > 1 && pb.classList.remove('t' + (k - 1));
   });
 }
 function doPrint(html, orient) {
   const pa = $('#printArea'); pa.innerHTML = html;
-  { const w0 = pa.style.width; pa.style.width = (orient === 'portrait' ? '198mm' : '281mm'); if (orient !== 'portrait') fitLastPage(pa, 184); pa.style.width = w0; }
+  { const w0 = pa.style.width; pa.style.width = (orient === 'portrait' ? '198mm' : '262mm'); if (orient !== 'portrait') fitLastPage(pa, 178); pa.style.width = w0; }
   let st = $('#pageStyle'); if (!st) { st = document.createElement('style'); st.id = 'pageStyle'; document.head.appendChild(st); }
   st.textContent = orient === 'portrait' ? '@page{size:A4 portrait;margin:6mm}'
     : orient === 'landscape0' ? '@page{size:A4 landscape;margin:6mm}'
