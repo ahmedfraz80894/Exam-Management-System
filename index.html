@@ -2455,8 +2455,13 @@ async function cardsXlsx(comp, list) {
 
 /* ================= PRINT HELPERS ================= */
 function fitCards(root) {
-  $$('.card.fit', root).forEach(card => {
+  $$('.card', root).forEach(card => {
     const cd = $('.cdata', card), tbl = $('.tbl', card); if (!cd || !tbl || !tbl.lastElementChild) return;
+    if (!card.classList.contains('fit')) { /* switch to fit mode only when a long card would come too close to the signature lines */
+      const box = card.getBoundingClientRect(), limit = box.top + Number(cd.dataset.limit) * box.height / 285;
+      if (!box.height || tbl.lastElementChild.getBoundingClientRect().bottom <= limit + 0.6) return;
+      card.classList.add('fit'); cd.style.height = cd.dataset.limit + 'mm';
+    }
     const els = $$('.info>div, .tr>div, .banner', card).map(el => { const cs = getComputedStyle(el); return { el, fs: parseFloat(cs.fontSize), mh: parseFloat(cs.minHeight) || 0 }; });
     const over = () => tbl.lastElementChild.getBoundingClientRect().bottom > cd.getBoundingClientRect().bottom + 0.6;
     const apply = k => els.forEach(o => { o.el.style.setProperty('font-size', (o.fs * k).toFixed(2) + 'px', 'important'); if (o.mh) o.el.style.minHeight = (o.mh * k).toFixed(2) + 'px'; });
@@ -2509,7 +2514,10 @@ function cardHTML(comp, r, firstPct, ov) {
   const extra = spaceMode ? Math.min(20, Math.max(0, gap - NATIVE_HDR_MM)) : 0; /* give rows back the extra height the space takes */
   const fz = k => { const v = Number(S[k]); return v > 0 ? ` style="font-size:${Math.min(60, v)}pt"` : ''; };
   const lsN = Number(S.cardLS) || 0, lsP = { 1: [7, 1, 2, 1.5], 2: [5.6, 0.4, 1.5, 1.1], 3: [4.6, 0, 1, 0.8] }[lsN];
-  const fit = Number(S.cardFit) === 1, fitH = Math.round((275.7 - mB - 3 - (Number(S.psigOn) === 1 && PSIG.url ? Math.min(30, Math.max(5, Number(S.psigH) || 14)) : 0)) * 10) / 10;
+  const fit = Number(S.cardFit) === 1;
+  /* blank space kept above the signature lines, so there is room to sign */
+  const signGap = clampN(S.cardSignGap, 5, 40, 15), psRoom = Number(S.psigOn) === 1 && PSIG.url ? Math.min(30, Math.max(5, Number(S.psigH) || 14)) + 1 : 0;
+  const limitH = Math.round((275.7 - mB - Math.max(signGap, psRoom)) * 10) / 10;
   const sf = (k, a, cv) => { const v = Number(S[k]); return v > 0 ? [` data-${a}`, `--${cv}:${Math.min(30, v)}pt;`] : ['', '']; };
   const cc = [1, 2, 3, 4, 5, 6, 7].map(i => sf('cardFsC' + i, 'c' + i, 'c' + i));
   const fl = sf('cardFsLab', 'fl', 'fl'), fv = sf('cardFsVal', 'fv', 'fv'), fh = sf('cardFsTh', 'fh', 'fh'), fr = sf('cardFsRow', 'fr', 'fr');
@@ -2529,7 +2537,7 @@ function cardHTML(comp, r, firstPct, ov) {
       <div class="exm">${titleTxt}</div></div><div class="lg r">${R}</div></div>`;
   const lhOn = Number(S.lhOn) === 1 && !!LH.url;
   const psH = Math.min(30, Math.max(5, Number(S.psigH) || 14)), psOn = Number(S.psigOn) === 1 && !!PSIG.url;
-  return `<div class="card cs${sch} tp${tpl} sheetP${fit ? ' fit' : ''}${lhOn ? ' lh' : ''}"${fl[0]}${fv[0]}${fh[0]}${fr[0]}${lsP ? ' data-ls="' + lsN + '"' : ''}${cc.map(x => x[0]).join('')} style="${cc.map(x => x[1]).join('')}${fl[1]}${fv[1]}${fh[1]}${fr[1]}${lsP ? '--ilh:' + lsP[0] + 'mm;--ipad:' + lsP[1] + 'mm;--igap:' + lsP[2] + 'mm;--ibp:' + lsP[3] + 'mm;' : ''}box-sizing:border-box;padding:0 ${mR}mm 0 ${mL}mm">${lhOn ? `<img class="lhimg" src="${LH.url}">` : ''}<div class="cdata" style="${fit ? 'height:' + fitH + 'mm' : extra ? 'height:' + (199.5 + extra) + 'mm' : ''}">
+  return `<div class="card cs${sch} tp${tpl} sheetP${fit ? ' fit' : ''}${lhOn ? ' lh' : ''}"${fl[0]}${fv[0]}${fh[0]}${fr[0]}${lsP ? ' data-ls="' + lsN + '"' : ''}${cc.map(x => x[0]).join('')} style="${cc.map(x => x[1]).join('')}${fl[1]}${fv[1]}${fh[1]}${fr[1]}${lsP ? '--ilh:' + lsP[0] + 'mm;--ipad:' + lsP[1] + 'mm;--igap:' + lsP[2] + 'mm;--ibp:' + lsP[3] + 'mm;' : ''}box-sizing:border-box;padding:0 ${mR}mm 0 ${mL}mm">${lhOn ? `<img class="lhimg" src="${LH.url}">` : ''}<div class="cdata" data-limit="${limitH}" style="height:${fit ? limitH : Math.min(199.5 + extra, limitH)}mm">
     ${headHTML}
     ${phOpen}<div class="info">
       <div class="lb">STUDENT'S NAME:</div><div class="sp3">${esc(r.st.name)}</div>
@@ -2577,6 +2585,7 @@ SCREENS.cards = {
           <label>Student photo on card</label><select id="cph"><option value="1"${Number(D.settings.cardPhoto === undefined ? 1 : D.settings.cardPhoto) ? ' selected' : ''}>Print photo when available (${PH.count(c)} of ${c.students.length})</option><option value="0"${Number(D.settings.cardPhoto === undefined ? 1 : D.settings.cardPhoto) ? '' : ' selected'}>Do not print photos</option></select>
           <label>Layout template (table and page style)</label><select id="ctp">${CARD_TEMPLATES.map((x, i) => `<option value="${x[0]}"${tplId(D.settings.cardTpl) === x[0] ? ' selected' : ''}>${i + 1}. ${esc(x[1])}</option>`).join('')}</select>
           <div class="row"><div><label>Left margin (mm)</label><input id="cml" type="number" min="0" max="40" value="${esc(D.settings.cardML || 0)}"></div><div><label>Right margin (mm)</label><input id="cmr" type="number" min="0" max="40" value="${esc(D.settings.cardMR || 0)}"></div></div>
+          <label>Space to sign above the signature line (mm)</label><input id="csg" type="number" min="5" max="40" value="${esc(D.settings.cardSignGap || 15)}">
           <label>Bottom margin (mm) - raises the signature line</label><input id="cmb" type="number" min="0" max="60" value="${esc(D.settings.cardMB || 0)}">
           <details class="fsd" id="psd"${PSIG.url ? ' open' : ''}><summary>Principal signature (picture)</summary>
             <div class="muted">The picture is placed above the Principal line on every result card. Use a clear photo or scan of the signature on white paper - the white background can be removed automatically.</div>
@@ -2624,6 +2633,7 @@ SCREENS.cards = {
       $('#fzr').onclick = () => { FZ_KEYS.forEach(k => { D.settings[k[1]] = ''; }); save(); drawOpt(); if ($('#prev .prevInner')) $('#pv').onclick(); toast('Standard text sizes restored'); };
       $('#hdm').onchange = e => { $('#hsr').style.display = e.target.value === 'space' ? 'block' : 'none'; setOpt('cardHdr', e.target.value); };
       $('#hsp').onchange = e => setOpt('cardSpace', clampN(e.target.value, 10, 100, 45));
+      $('#csg').onchange = e => { e.target.value = clampN(e.target.value, 5, 40, 15); setOpt('cardSignGap', +e.target.value); };
       $('#hst').onchange = e => setOpt('cardSpaceTitle', +e.target.value);
       $('#cph').onchange = e => setOpt('cardPhoto', +e.target.value);
       $('#cfit').onchange = e => setOpt('cardFit', +e.target.value);
